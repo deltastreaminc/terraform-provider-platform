@@ -41,6 +41,9 @@ jobs:
       - name: Install gpgme # dep of github.com/containers/image/v5/signature
         run: sudo apt-get install -y libgpgme-dev
 
+      - name: Run unit tests
+        run: make test
+
       - name: Import GPG key
         uses: crazy-max/ghaction-import-gpg@cb9bde2e2525e640591a934b1fd28eef1dcaf5e5 # v6.2.0
         id: import_gpg
