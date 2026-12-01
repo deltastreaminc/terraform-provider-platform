@@ -5,12 +5,14 @@ package aws
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"sort"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	corev1 "k8s.io/api/core/v1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,6 +38,11 @@ func updateClusterConfig(ctx context.Context, cfg aws.Config, dp awsconfig.AWSDa
 	config, diags := dp.ClusterConfigurationData(ctx)
 	d.Append(diags...)
 	if d.HasError() {
+		return
+	}
+	configOverrides, err := readClusterConfigOverrides(ctx, cfg, config)
+	if err != nil {
+		d.AddError("unable to read cluster config overrides", err.Error())
 		return
 	}
 
@@ -239,9 +246,9 @@ func updateClusterConfig(ctx context.Context, cfg aws.Config, dp awsconfig.AWSDa
 
 			"grafanaPromPushProxVpcHostname": []byte(config.MetricsUrl.ValueString()),
 
-			"o11yNodeAffinityLabelKey":     []byte("deltastream.io/is-managed-node-group"),	//default same as managed node group
-			"o11yNodeAffinityLabelValue":   []byte("\"true\""),
-			"o11yNodeTaint":                []byte("CriticalAddonsOnly"),						//default taint same as used by managed node group
+			"o11yNodeAffinityLabelKey":   []byte("deltastream.io/is-managed-node-group"), //default same as managed node group
+			"o11yNodeAffinityLabelValue": []byte("\"true\""),
+			"o11yNodeTaint":              []byte("CriticalAddonsOnly"), //default taint same as used by managed node group
 
 			"prometheusLocalTSDBRetention": []byte("5d"),    //hardcode
 			"prometheusMemoryLimit":        []byte("4Gi"),   //hardcode
@@ -264,6 +271,7 @@ func updateClusterConfig(ctx context.Context, cfg aws.Config, dp awsconfig.AWSDa
 			"rdsControlPlaneMasterPasswordSecret": []byte(config.RdsControlPlaneMasterPasswordSecret.ValueString()),
 			"installationTimestamp":               []byte(config.InstallationTimestamp.ValueString()),
 		}
+		applyClusterConfigOverrides(clusterConfig.Data, configOverrides)
 		return nil
 	})
 	if err != nil {
@@ -272,4 +280,54 @@ func updateClusterConfig(ctx context.Context, cfg aws.Config, dp awsconfig.AWSDa
 	}
 
 	return
+}
+
+func readClusterConfigOverrides(ctx context.Context, cfg aws.Config, config awsconfig.ClusterConfiguration) (map[string]string, error) {
+	dsCfg := cfg.Copy()
+	dsCfg.Region = config.DsRegion.ValueString()
+	providerSecretArn := fmt.Sprintf("%s:secret:deltastream/%s/ds/aws/%s/deployment/%s/provider-orchestration", util.GetARNForCPService(ctx, cfg, config, "secretsmanager"), config.Stack.ValueString(), cfg.Region, config.InfraId.ValueString())
+	secret, err := secretsmanager.NewFromConfig(dsCfg).GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{SecretId: ptr.To(providerSecretArn)})
+	if err != nil {
+		return nil, fmt.Errorf("read provider-orchestration secret %s: %w", providerSecretArn, err)
+	}
+	return parseClusterConfigOverrides([]byte(ptr.Deref(secret.SecretString, string(secret.SecretBinary))))
+}
+
+func parseClusterConfigOverrides(secret []byte) (map[string]string, error) {
+	var payload struct {
+		ConfigOverrides json.RawMessage `json:"configOverrides"`
+	}
+	if err := json.Unmarshal(secret, &payload); err != nil {
+		return nil, fmt.Errorf("decode provider-orchestration secret: %w", err)
+	}
+	if len(payload.ConfigOverrides) == 0 {
+		return nil, nil
+	}
+	var rawOverrides map[string]json.RawMessage
+	if err := json.Unmarshal(payload.ConfigOverrides, &rawOverrides); err != nil {
+		return nil, fmt.Errorf("decode configOverrides: %w", err)
+	}
+	if rawOverrides == nil {
+		return nil, fmt.Errorf("configOverrides must be an object of string values")
+	}
+	overrides := make(map[string]string, len(rawOverrides))
+	for key, raw := range rawOverrides {
+		if key == "alarmOverrides" {
+			continue
+		}
+		var value *string
+		if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+			return nil, fmt.Errorf("configOverrides[%q] must be a string", key)
+		}
+		overrides[key] = *value
+	}
+	return overrides, nil
+}
+
+func applyClusterConfigOverrides(data map[string][]byte, overrides map[string]string) {
+	for key, value := range overrides {
+		if _, present := data[key]; present {
+			data[key] = []byte(value)
+		}
+	}
 }
