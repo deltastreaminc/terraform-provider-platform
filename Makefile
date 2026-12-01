@@ -10,11 +10,11 @@ doc:
 	go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs generate -provider-name platform
 
 .PHONY: test
-test:
+test: download_assets
 	TF_ACC= CGO_ENABLED=0 go test -tags containers_image_openpgp ./... $(TESTARGS)
 
 .PHONY: testacc
-testacc:
+testacc: download_assets
 	CGO_ENABLED=0 TF_ACC=1 go test -tags containers_image_openpgp -v ./... -v $(TESTARGS) -timeout 120m
 
 clean:
