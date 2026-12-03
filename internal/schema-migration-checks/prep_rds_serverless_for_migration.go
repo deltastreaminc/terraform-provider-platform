@@ -22,13 +22,40 @@ func prepareMigrationRDS(ctx context.Context, cfg aws.Config, kubeClient client.
 	return PrepareRDSForMigration(ctx, cfg, kubeClient, k8sClientset, apiServerVersion, mainRDSDBInstanceIdentifier, region, infraID)
 }
 
-func cleanupMigrationRDS(cfg aws.Config, vars map[string]string, isAurora bool) error {
-	if !isAurora {
-		return cleanupSchemaRestoredRDSInstanceandSnapshot(cfg, vars)
-	}
+func cleanupSchemaRestoredAuroraClusterAndSnapshot(cfg aws.Config, vars map[string]string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 	return cleanupAuroraClusterAndSnapshot(ctx, rds.NewFromConfig(cfg), vars)
+}
+
+func auroraMigrationCleanupRequired(ctx context.Context, rdsClient *rds.Client, clusterID, snapshotID string) (bool, error) {
+	cleanupRequired := false
+	_, err := rdsClient.DescribeDBClusters(ctx, &rds.DescribeDBClustersInput{
+		DBClusterIdentifier: aws.String(clusterID),
+	})
+	if err != nil {
+		var notFound *types.DBClusterNotFoundFault
+		if !errors.As(err, &notFound) {
+			return false, fmt.Errorf("failed to check Aurora cluster: %w", err)
+		}
+		tflog.Debug(ctx, "Prior Aurora cluster does not exist, proceeding with migration test")
+	} else {
+		cleanupRequired = true
+	}
+
+	_, err = rdsClient.DescribeDBClusterSnapshots(ctx, &rds.DescribeDBClusterSnapshotsInput{
+		DBClusterSnapshotIdentifier: aws.String(snapshotID),
+	})
+	if err != nil {
+		var notFound *types.DBClusterSnapshotNotFoundFault
+		if !errors.As(err, &notFound) {
+			return false, fmt.Errorf("failed to check Aurora cluster snapshot: %w", err)
+		}
+		tflog.Debug(ctx, "Prior Aurora cluster snapshot does not exist, proceeding with migration test")
+	} else {
+		cleanupRequired = true
+	}
+	return cleanupRequired, nil
 }
 
 // auroraTestInstanceID returns the deterministic identifier of the writer instance that
