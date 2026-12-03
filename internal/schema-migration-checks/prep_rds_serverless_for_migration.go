@@ -10,7 +10,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
 	"github.com/aws/aws-sdk-go-v2/service/rds/types"
-	rdsTypes "github.com/aws/aws-sdk-go-v2/service/rds/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -150,6 +149,9 @@ func createTestAuroraCluster(ctx context.Context, rdsClient *rds.Client, snapsho
 	if mainCluster.DBClusterParameterGroup == nil {
 		return "", fmt.Errorf("main Aurora cluster %s has no DB cluster parameter group configured, cannot proceed with migration test", mainClusterIdentifier)
 	}
+	if mainCluster.ServerlessV2ScalingConfiguration == nil {
+		return "", fmt.Errorf("main Aurora cluster %s has no Serverless V2 scaling configuration", mainClusterIdentifier)
+	}
 
 	securityGroupIDs := make([]string, len(mainCluster.VpcSecurityGroups))
 	for i, sg := range mainCluster.VpcSecurityGroups {
@@ -171,9 +173,13 @@ func createTestAuroraCluster(ctx context.Context, rdsClient *rds.Client, snapsho
 		DBSubnetGroupName:           mainCluster.DBSubnetGroup,
 		VpcSecurityGroupIds:         securityGroupIDs,
 		DBClusterParameterGroupName: mainCluster.DBClusterParameterGroup,
-		DeletionProtection:          aws.Bool(false),
-		CopyTagsToSnapshot:          aws.Bool(false),
-		Tags:                        tags,
+		ServerlessV2ScalingConfiguration: &types.ServerlessV2ScalingConfiguration{
+			MinCapacity: mainCluster.ServerlessV2ScalingConfiguration.MinCapacity,
+			MaxCapacity: mainCluster.ServerlessV2ScalingConfiguration.MaxCapacity,
+		},
+		DeletionProtection: aws.Bool(false),
+		CopyTagsToSnapshot: aws.Bool(false),
+		Tags:               tags,
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed to restore Aurora cluster from snapshot: %v", err)
@@ -230,7 +236,9 @@ func waitForClusterRDSSecret(ctx context.Context, rdsClient *rds.Client, restore
 	var foundSecretArn string
 	for i := 0; i < 30; i++ {
 		cluster, descErr := describeDBCluster(ctx, rdsClient, restoredClusterID)
-		if descErr == nil && cluster.MasterUserSecret != nil {
+		if descErr == nil && cluster.MasterUserSecret != nil &&
+			cluster.MasterUserSecret.SecretArn != nil &&
+			aws.ToString(cluster.MasterUserSecret.SecretStatus) == "active" {
 			foundSecretArn = *cluster.MasterUserSecret.SecretArn
 			break
 		}
@@ -268,7 +276,7 @@ func cleanupAuroraClusterAndSnapshot(ctx context.Context, rdsClient *rds.Client,
 			SkipFinalSnapshot:    aws.Bool(true),
 		})
 		if err != nil {
-			var notFound *rdsTypes.DBInstanceNotFoundFault
+			var notFound *types.DBInstanceNotFoundFault
 			if !errors.As(err, &notFound) {
 				return fmt.Errorf("failed to delete Aurora cluster instance: id: %s, %w", instanceID, err)
 			}
@@ -289,7 +297,7 @@ func cleanupAuroraClusterAndSnapshot(ctx context.Context, rdsClient *rds.Client,
 			SkipFinalSnapshot:   aws.Bool(true),
 		})
 		if err != nil {
-			var notFound *rdsTypes.DBClusterNotFoundFault
+			var notFound *types.DBClusterNotFoundFault
 			if !errors.As(err, &notFound) {
 				return fmt.Errorf("failed to delete Aurora cluster: id: %s, %w", clusterID, err)
 			}
@@ -305,7 +313,7 @@ func cleanupAuroraClusterAndSnapshot(ctx context.Context, rdsClient *rds.Client,
 		DBClusterSnapshotIdentifier: aws.String(snapshotID),
 	})
 	if err != nil {
-		var notFound *rdsTypes.DBClusterSnapshotNotFoundFault
+		var notFound *types.DBClusterSnapshotNotFoundFault
 		if !errors.As(err, &notFound) {
 			return fmt.Errorf("failed to delete Aurora cluster snapshot: id: %s, %w", snapshotID, err)
 		}
