@@ -182,7 +182,7 @@ func RunMigrationTestBeforeUpgrade(ctx context.Context, cfg aws.Config, dp awsco
 			"snapshot_id":          snapshotID,
 			"infraID":              string(secret.Data["infraID"]),
 		}
-		err = cleanupSchemaRestoredRDSInstanceandSnapshot(cfg, cleanupVars, isAurora)
+		err = cleanupMigrationRDS(cfg, cleanupVars, isAurora)
 		if err != nil {
 			return false, fmt.Errorf("failed to initiate cleanup of prior schema migration test RDS instance and snapshot: %w", err)
 		}
@@ -294,7 +294,7 @@ func RunMigrationTestBeforeUpgrade(ctx context.Context, cfg aws.Config, dp awsco
 	}
 
 	// Prepare RDS for migration
-	restoredRDSInstanceID, restoredRDSEndpoint, restoredRDSMasterSecretName, snapshotID, err := PrepareRDSForMigration(timeoutCtx, cfg, kubeClient.Client, k8sClientset, templateVarsForSchemaMigrationTest["ApiServerNewVersion"], mainRDSDBInstanceIdentifier, templateVarsForSchemaMigrationTest["Region"], templateVarsForSchemaMigrationTest["infraID"], isAurora)
+	restoredRDSInstanceID, restoredRDSEndpoint, restoredRDSMasterSecretName, snapshotID, err := prepareMigrationRDS(timeoutCtx, cfg, kubeClient.Client, k8sClientset, templateVarsForSchemaMigrationTest["ApiServerNewVersion"], mainRDSDBInstanceIdentifier, templateVarsForSchemaMigrationTest["Region"], templateVarsForSchemaMigrationTest["infraID"], isAurora)
 	if err != nil {
 		return false, err
 	}
@@ -343,7 +343,7 @@ func RunMigrationTestBeforeUpgrade(ctx context.Context, cfg aws.Config, dp awsco
 	}()
 
 	go func() {
-		if err := cleanupSchemaRestoredRDSInstanceandSnapshot(cfg, templateVarsForSchemaMigrationTest, isAurora); err != nil {
+		if err := cleanupMigrationRDS(cfg, templateVarsForSchemaMigrationTest, isAurora); err != nil {
 			tflog.Debug(ctx, "Failed to cleanup schema restored RDS instance and snapshot", map[string]interface{}{"error": err.Error()})
 		}
 	}()
