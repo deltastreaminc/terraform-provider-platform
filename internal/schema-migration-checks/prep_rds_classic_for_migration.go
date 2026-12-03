@@ -24,11 +24,15 @@ import (
 //go:embed assets/schema-migration-test-kustomize.yaml
 var schemaMigrationTestKustomize string
 
-// PrepareRDSForMigration prepares RDS for migration
-func PrepareRDSForMigration(ctx context.Context, cfg aws.Config, kubeClient client.Client, k8sClientset *kubernetes.Clientset, ApiServerVersion string, mainRDSDBInstanceIdentifier string, region string, infraID string) (restoredRDSInstanceID, restoredRDSEndpoint, restoredRDSMasterSecretName, snapshotID string, err error) {
+// PrepareRDSForMigration prepares a classic RDS instance or Aurora cluster for migration.
+func PrepareRDSForMigration(ctx context.Context, cfg aws.Config, kubeClient client.Client, k8sClientset *kubernetes.Clientset, ApiServerVersion string, mainRDSDBInstanceIdentifier string, region string, infraID string, isAurora bool) (restoredRDSInstanceID, restoredRDSEndpoint, restoredRDSMasterSecretName, snapshotID string, err error) {
 
 	// Get RDS client
 	rdsClient := rds.NewFromConfig(cfg)
+
+	if isAurora {
+		return prepareAuroraClusterForMigration(ctx, rdsClient, mainRDSDBInstanceIdentifier, ApiServerVersion, infraID)
+	}
 
 	// Create new snapshot
 	snapshotID, err = createRDSSnapshot(ctx, rdsClient, mainRDSDBInstanceIdentifier, ApiServerVersion, infraID)

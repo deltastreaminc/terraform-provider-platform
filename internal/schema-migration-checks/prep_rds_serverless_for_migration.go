@@ -12,16 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/rds/types"
 	rdsTypes "github.com/aws/aws-sdk-go-v2/service/rds/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"k8s.io/client-go/kubernetes"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
-
-func prepareMigrationRDS(ctx context.Context, cfg aws.Config, kubeClient client.Client, k8sClientset *kubernetes.Clientset, apiServerVersion, mainRDSDBInstanceIdentifier, region, infraID string, isAurora bool) (string, string, string, string, error) {
-	if isAurora {
-		return prepareAuroraClusterForMigration(ctx, rds.NewFromConfig(cfg), mainRDSDBInstanceIdentifier, apiServerVersion, infraID)
-	}
-	return PrepareRDSForMigration(ctx, cfg, kubeClient, k8sClientset, apiServerVersion, mainRDSDBInstanceIdentifier, region, infraID)
-}
 
 func cleanupMigrationRDS(cfg aws.Config, vars map[string]string, isAurora bool) error {
 	if !isAurora {
