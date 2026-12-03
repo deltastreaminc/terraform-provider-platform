@@ -275,7 +275,12 @@ func RunMigrationTestBeforeUpgrade(ctx context.Context, cfg aws.Config, dp awsco
 	}
 
 	// Prepare RDS for migration
-	restoredRDSInstanceID, restoredRDSEndpoint, restoredRDSMasterSecretName, snapshotID, err := rdsAuroraServerlessPrepareMigrationRDS(timeoutCtx, cfg, kubeClient.Client, k8sClientset, templateVarsForSchemaMigrationTest["ApiServerNewVersion"], mainRDSDBInstanceIdentifier, templateVarsForSchemaMigrationTest["Region"], templateVarsForSchemaMigrationTest["infraID"], isAurora)
+	var restoredRDSEndpoint, restoredRDSMasterSecretName string
+	if isAurora {
+		restoredRDSInstanceID, restoredRDSEndpoint, restoredRDSMasterSecretName, snapshotID, err = rdsAuroraServerlessPrepareClusterForMigration(timeoutCtx, rdsClient, mainRDSDBInstanceIdentifier, templateVarsForSchemaMigrationTest["ApiServerNewVersion"], templateVarsForSchemaMigrationTest["infraID"])
+	} else {
+		restoredRDSInstanceID, restoredRDSEndpoint, restoredRDSMasterSecretName, snapshotID, err = PrepareRDSForMigration(timeoutCtx, cfg, kubeClient.Client, k8sClientset, templateVarsForSchemaMigrationTest["ApiServerNewVersion"], mainRDSDBInstanceIdentifier, templateVarsForSchemaMigrationTest["Region"], templateVarsForSchemaMigrationTest["infraID"])
+	}
 	if err != nil {
 		return false, err
 	}
