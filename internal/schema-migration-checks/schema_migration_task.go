@@ -234,8 +234,6 @@ func RunMigrationTestBeforeUpgrade(ctx context.Context, cfg aws.Config, dp awsco
 			mainRDSDatabaseName = database
 		}
 		if host, ok := postgresConfig["host"].(string); ok {
-			// The first label of the endpoint hostname is the DB instance identifier for
-			// classic RDS, or the DB cluster identifier for Aurora.
 			instanceID := host
 			if idx := strings.Index(host, "."); idx != -1 {
 				instanceID = host[:idx]
