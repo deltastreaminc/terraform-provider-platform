@@ -108,7 +108,7 @@ func RunMigrationTestBeforeUpgrade(ctx context.Context, cfg aws.Config, dp awsco
 
 	cleanupRequired := false
 	if isAurora {
-		cleanupRequired, err = auroraMigrationCleanupRequired(timeoutCtx, rdsClient, restoredRDSInstanceID, snapshotID)
+		cleanupRequired, err = rdsAuroraServerlessMigrationCleanupRequired(timeoutCtx, rdsClient, restoredRDSInstanceID, snapshotID)
 		if err != nil {
 			return false, err
 		}
@@ -160,7 +160,7 @@ func RunMigrationTestBeforeUpgrade(ctx context.Context, cfg aws.Config, dp awsco
 			"infraID":              string(secret.Data["infraID"]),
 		}
 		if isAurora {
-			err = cleanupSchemaRestoredAuroraClusterAndSnapshot(cfg, cleanupVars)
+			err = rdsAuroraServerlessCleanupSchemaRestoredAuroraClusterAndSnapshot(cfg, cleanupVars)
 		} else {
 			err = cleanupSchemaRestoredRDSInstanceandSnapshot(cfg, cleanupVars)
 		}
@@ -275,7 +275,7 @@ func RunMigrationTestBeforeUpgrade(ctx context.Context, cfg aws.Config, dp awsco
 	}
 
 	// Prepare RDS for migration
-	restoredRDSInstanceID, restoredRDSEndpoint, restoredRDSMasterSecretName, snapshotID, err := prepareMigrationRDS(timeoutCtx, cfg, kubeClient.Client, k8sClientset, templateVarsForSchemaMigrationTest["ApiServerNewVersion"], mainRDSDBInstanceIdentifier, templateVarsForSchemaMigrationTest["Region"], templateVarsForSchemaMigrationTest["infraID"], isAurora)
+	restoredRDSInstanceID, restoredRDSEndpoint, restoredRDSMasterSecretName, snapshotID, err := rdsAuroraServerlessPrepareMigrationRDS(timeoutCtx, cfg, kubeClient.Client, k8sClientset, templateVarsForSchemaMigrationTest["ApiServerNewVersion"], mainRDSDBInstanceIdentifier, templateVarsForSchemaMigrationTest["Region"], templateVarsForSchemaMigrationTest["infraID"], isAurora)
 	if err != nil {
 		return false, err
 	}
@@ -326,7 +326,7 @@ func RunMigrationTestBeforeUpgrade(ctx context.Context, cfg aws.Config, dp awsco
 	go func() {
 		var err error
 		if isAurora {
-			err = cleanupSchemaRestoredAuroraClusterAndSnapshot(cfg, templateVarsForSchemaMigrationTest)
+			err = rdsAuroraServerlessCleanupSchemaRestoredAuroraClusterAndSnapshot(cfg, templateVarsForSchemaMigrationTest)
 		} else {
 			err = cleanupSchemaRestoredRDSInstanceandSnapshot(cfg, templateVarsForSchemaMigrationTest)
 		}

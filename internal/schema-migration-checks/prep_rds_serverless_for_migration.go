@@ -15,20 +15,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func prepareMigrationRDS(ctx context.Context, cfg aws.Config, kubeClient client.Client, k8sClientset *kubernetes.Clientset, apiServerVersion, mainRDSDBInstanceIdentifier, region, infraID string, isAurora bool) (string, string, string, string, error) {
+func rdsAuroraServerlessPrepareMigrationRDS(ctx context.Context, cfg aws.Config, kubeClient client.Client, k8sClientset *kubernetes.Clientset, apiServerVersion, mainRDSDBInstanceIdentifier, region, infraID string, isAurora bool) (string, string, string, string, error) {
 	if isAurora {
-		return prepareAuroraClusterForMigration(ctx, rds.NewFromConfig(cfg), mainRDSDBInstanceIdentifier, apiServerVersion, infraID)
+		return rdsAuroraServerlessPrepareClusterForMigration(ctx, rds.NewFromConfig(cfg), mainRDSDBInstanceIdentifier, apiServerVersion, infraID)
 	}
 	return PrepareRDSForMigration(ctx, cfg, kubeClient, k8sClientset, apiServerVersion, mainRDSDBInstanceIdentifier, region, infraID)
 }
 
-func cleanupSchemaRestoredAuroraClusterAndSnapshot(cfg aws.Config, vars map[string]string) error {
+func rdsAuroraServerlessCleanupSchemaRestoredAuroraClusterAndSnapshot(cfg aws.Config, vars map[string]string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	return cleanupAuroraClusterAndSnapshot(ctx, rds.NewFromConfig(cfg), vars)
+	return rdsAuroraServerlessCleanupClusterAndSnapshot(ctx, rds.NewFromConfig(cfg), vars)
 }
 
-func auroraMigrationCleanupRequired(ctx context.Context, rdsClient *rds.Client, clusterID, snapshotID string) (bool, error) {
+func rdsAuroraServerlessMigrationCleanupRequired(ctx context.Context, rdsClient *rds.Client, clusterID, snapshotID string) (bool, error) {
 	cleanupRequired := false
 	_, err := rdsClient.DescribeDBClusters(ctx, &rds.DescribeDBClustersInput{
 		DBClusterIdentifier: aws.String(clusterID),
@@ -58,15 +58,15 @@ func auroraMigrationCleanupRequired(ctx context.Context, rdsClient *rds.Client, 
 	return cleanupRequired, nil
 }
 
-// auroraTestInstanceID returns the deterministic identifier of the writer instance that
+// rdsAuroraServerlessTestInstanceID returns the deterministic identifier of the writer instance that
 // must be created inside a restored Aurora cluster, since restoring a cluster snapshot
 // only creates the cluster shell without any instances.
-func auroraTestInstanceID(clusterID string) string {
+func rdsAuroraServerlessTestInstanceID(clusterID string) string {
 	return clusterID + "-0"
 }
 
-// describeDBCluster returns the DB cluster matching clusterID, or an error if it does not exist.
-func describeDBCluster(ctx context.Context, rdsClient *rds.Client, clusterID string) (*types.DBCluster, error) {
+// rdsAuroraServerlessDescribeDBCluster returns the DB cluster matching clusterID, or an error if it does not exist.
+func rdsAuroraServerlessDescribeDBCluster(ctx context.Context, rdsClient *rds.Client, clusterID string) (*types.DBCluster, error) {
 	out, err := rdsClient.DescribeDBClusters(ctx, &rds.DescribeDBClustersInput{
 		DBClusterIdentifier: aws.String(clusterID),
 	})
@@ -79,21 +79,21 @@ func describeDBCluster(ctx context.Context, rdsClient *rds.Client, clusterID str
 	return &out.DBClusters[0], nil
 }
 
-// prepareAuroraClusterForMigration mirrors PrepareRDSForMigration for an Aurora DB cluster:
+// rdsAuroraServerlessPrepareClusterForMigration mirrors PrepareRDSForMigration for an Aurora DB cluster:
 // it snapshots the main cluster, restores it into a test cluster with a single writer
 // instance, and enables an AWS-managed master password on the restored cluster.
-func prepareAuroraClusterForMigration(ctx context.Context, rdsClient *rds.Client, mainClusterIdentifier, apiServerVersion, infraID string) (restoredClusterID, restoredEndpoint, restoredMasterSecretName, snapshotID string, err error) {
-	snapshotID, err = createAuroraClusterSnapshot(ctx, rdsClient, mainClusterIdentifier, apiServerVersion, infraID)
+func rdsAuroraServerlessPrepareClusterForMigration(ctx context.Context, rdsClient *rds.Client, mainClusterIdentifier, apiServerVersion, infraID string) (restoredClusterID, restoredEndpoint, restoredMasterSecretName, snapshotID string, err error) {
+	snapshotID, err = rdsAuroraServerlessCreateClusterSnapshot(ctx, rdsClient, mainClusterIdentifier, apiServerVersion, infraID)
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("failed to create Aurora cluster snapshot: %v", err)
 	}
 
-	restoredClusterID, err = createTestAuroraCluster(ctx, rdsClient, snapshotID, apiServerVersion, mainClusterIdentifier, infraID)
+	restoredClusterID, err = rdsAuroraServerlessCreateTestCluster(ctx, rdsClient, snapshotID, apiServerVersion, mainClusterIdentifier, infraID)
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("failed to create test Aurora cluster: %v", err)
 	}
 
-	mainCluster, err := describeDBCluster(ctx, rdsClient, mainClusterIdentifier)
+	mainCluster, err := rdsAuroraServerlessDescribeDBCluster(ctx, rdsClient, mainClusterIdentifier)
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("failed to get main cluster details for KMS key: %v", err)
 	}
@@ -101,16 +101,16 @@ func prepareAuroraClusterForMigration(ctx context.Context, rdsClient *rds.Client
 		return "", "", "", "", fmt.Errorf("main Aurora cluster %s does not have a KMS key", mainClusterIdentifier)
 	}
 
-	if err = enableManagedPasswordForCluster(ctx, rdsClient, restoredClusterID, *mainCluster.KmsKeyId); err != nil {
+	if err = rdsAuroraServerlessEnableManagedPasswordForCluster(ctx, rdsClient, restoredClusterID, *mainCluster.KmsKeyId); err != nil {
 		return "", "", "", "", fmt.Errorf("failed to enable managed password: %v", err)
 	}
 
-	_, restoredMasterSecretName, err = waitForClusterRDSSecret(ctx, rdsClient, restoredClusterID)
+	_, restoredMasterSecretName, err = rdsAuroraServerlessWaitForClusterRDSSecret(ctx, rdsClient, restoredClusterID)
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("failed to wait for RDS secret: %v", err)
 	}
 
-	restoredCluster, err := describeDBCluster(ctx, rdsClient, restoredClusterID)
+	restoredCluster, err := rdsAuroraServerlessDescribeDBCluster(ctx, rdsClient, restoredClusterID)
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("failed to get restored cluster details: %v", err)
 	}
@@ -130,8 +130,8 @@ func prepareAuroraClusterForMigration(ctx context.Context, rdsClient *rds.Client
 	return restoredClusterID, restoredEndpoint, restoredMasterSecretName, snapshotID, nil
 }
 
-// createAuroraClusterSnapshot creates a DB cluster snapshot of the main Aurora cluster and returns its ID.
-func createAuroraClusterSnapshot(ctx context.Context, rdsClient *rds.Client, mainClusterIdentifier, apiServerVersion, infraID string) (string, error) {
+// rdsAuroraServerlessCreateClusterSnapshot creates a DB cluster snapshot of the main Aurora cluster and returns its ID.
+func rdsAuroraServerlessCreateClusterSnapshot(ctx context.Context, rdsClient *rds.Client, mainClusterIdentifier, apiServerVersion, infraID string) (string, error) {
 	snapshotID := generateSnapshotID(infraID, apiServerVersion)
 
 	_, err := rdsClient.CreateDBClusterSnapshot(ctx, &rds.CreateDBClusterSnapshotInput{
@@ -163,13 +163,13 @@ func createAuroraClusterSnapshot(ctx context.Context, rdsClient *rds.Client, mai
 	return snapshotID, nil
 }
 
-// createTestAuroraCluster restores an Aurora cluster from the given snapshot, using the same
+// rdsAuroraServerlessCreateTestCluster restores an Aurora cluster from the given snapshot, using the same
 // network and parameter group settings as the main cluster, then adds the writer instance
 // that the cluster needs in order to accept connections and returns the new cluster's identifier.
-func createTestAuroraCluster(ctx context.Context, rdsClient *rds.Client, snapshotID, apiServerVersion, mainClusterIdentifier, infraID string) (string, error) {
+func rdsAuroraServerlessCreateTestCluster(ctx context.Context, rdsClient *rds.Client, snapshotID, apiServerVersion, mainClusterIdentifier, infraID string) (string, error) {
 	restoredClusterID := generateRDSInstanceID(infraID, apiServerVersion)
 
-	mainCluster, err := describeDBCluster(ctx, rdsClient, mainClusterIdentifier)
+	mainCluster, err := rdsAuroraServerlessDescribeDBCluster(ctx, rdsClient, mainClusterIdentifier)
 	if err != nil {
 		return "", fmt.Errorf("failed to get main cluster details for network settings: %v", err)
 	}
@@ -221,7 +221,7 @@ func createTestAuroraCluster(ctx context.Context, rdsClient *rds.Client, snapsho
 
 	// Restoring a cluster snapshot only creates the cluster shell; Aurora requires at least
 	// one DB instance before it can accept connections.
-	instanceID := auroraTestInstanceID(restoredClusterID)
+	instanceID := rdsAuroraServerlessTestInstanceID(restoredClusterID)
 	_, err = rdsClient.CreateDBInstance(ctx, &rds.CreateDBInstanceInput{
 		DBInstanceIdentifier: aws.String(instanceID),
 		DBClusterIdentifier:  aws.String(restoredClusterID),
@@ -244,8 +244,8 @@ func createTestAuroraCluster(ctx context.Context, rdsClient *rds.Client, snapsho
 	return restoredClusterID, nil
 }
 
-// enableManagedPasswordForCluster is the cluster-level equivalent of enableManagedPassword.
-func enableManagedPasswordForCluster(ctx context.Context, rdsClient *rds.Client, restoredClusterID string, kmsKeyID string) error {
+// rdsAuroraServerlessEnableManagedPasswordForCluster is the cluster-level equivalent of enableManagedPassword.
+func rdsAuroraServerlessEnableManagedPasswordForCluster(ctx context.Context, rdsClient *rds.Client, restoredClusterID string, kmsKeyID string) error {
 	_, err := rdsClient.ModifyDBCluster(ctx, &rds.ModifyDBClusterInput{
 		DBClusterIdentifier:      aws.String(restoredClusterID),
 		ManageMasterUserPassword: aws.Bool(true),
@@ -258,11 +258,11 @@ func enableManagedPasswordForCluster(ctx context.Context, rdsClient *rds.Client,
 	return nil
 }
 
-// waitForClusterRDSSecret is the cluster-level equivalent of waitForRDSSecret.
-func waitForClusterRDSSecret(ctx context.Context, rdsClient *rds.Client, restoredClusterID string) (secretArn, secretName string, err error) {
+// rdsAuroraServerlessWaitForClusterRDSSecret is the cluster-level equivalent of waitForRDSSecret.
+func rdsAuroraServerlessWaitForClusterRDSSecret(ctx context.Context, rdsClient *rds.Client, restoredClusterID string) (secretArn, secretName string, err error) {
 	var foundSecretArn string
 	for i := 0; i < 30; i++ {
-		cluster, descErr := describeDBCluster(ctx, rdsClient, restoredClusterID)
+		cluster, descErr := rdsAuroraServerlessDescribeDBCluster(ctx, rdsClient, restoredClusterID)
 		if descErr == nil && cluster.MasterUserSecret != nil &&
 			cluster.MasterUserSecret.SecretArn != nil &&
 			aws.ToString(cluster.MasterUserSecret.SecretStatus) == "active" {
@@ -284,7 +284,7 @@ func waitForClusterRDSSecret(ctx context.Context, rdsClient *rds.Client, restore
 	secretArn = foundSecretArn
 	secretName = restoredMasterSecretName
 
-	tflog.Debug(ctx, "waitForClusterRDSSecret finished", map[string]interface{}{
+	tflog.Debug(ctx, "rdsAuroraServerlessWaitForClusterRDSSecret finished", map[string]interface{}{
 		"secret_arn":  secretArn,
 		"secret_name": secretName,
 	})
@@ -292,12 +292,12 @@ func waitForClusterRDSSecret(ctx context.Context, rdsClient *rds.Client, restore
 	return
 }
 
-// cleanupAuroraClusterAndSnapshot deletes the test Aurora cluster's writer instance, the
+// rdsAuroraServerlessCleanupClusterAndSnapshot deletes the test Aurora cluster's writer instance, the
 // cluster itself, and the cluster snapshot created for schema migration testing.
-func cleanupAuroraClusterAndSnapshot(ctx context.Context, rdsClient *rds.Client, templateVarsForSchemaMigrationTest map[string]string) error {
+func rdsAuroraServerlessCleanupClusterAndSnapshot(ctx context.Context, rdsClient *rds.Client, templateVarsForSchemaMigrationTest map[string]string) error {
 	clusterID := templateVarsForSchemaMigrationTest["test_rds_instance_id"]
 	if clusterID != "" {
-		instanceID := auroraTestInstanceID(clusterID)
+		instanceID := rdsAuroraServerlessTestInstanceID(clusterID)
 		_, err := rdsClient.DeleteDBInstance(ctx, &rds.DeleteDBInstanceInput{
 			DBInstanceIdentifier: aws.String(instanceID),
 			SkipFinalSnapshot:    aws.Bool(true),
