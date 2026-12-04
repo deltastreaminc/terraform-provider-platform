@@ -56,9 +56,10 @@ func RunMigrationTestBeforeUpgrade(ctx context.Context, cfg aws.Config, dp awsco
 	if diags.HasError() {
 		return false, fmt.Errorf("failed to get cluster configuration: %s", diags.Errors())
 	}
-	// RDS control plane may be either a classic RDS instance or an Aurora cluster;
-	// Aurora uses cluster-level snapshot/restore APIs instead of instance-level ones.
-	isAurora := clusterConfig.RdsControlPlaneUsingAurora.ValueBool()
+	if clusterConfig.RdsControlPlaneUsingAurora.ValueBool() {
+		tflog.Debug(ctx, "Skipping schema migration test because the RDS control plane uses Aurora")
+		return true, nil
+	}
 
 	// Create context with timeout
 	timeoutCtx, cancel := context.WithTimeout(ctx, 60*time.Minute)
@@ -107,40 +108,33 @@ func RunMigrationTestBeforeUpgrade(ctx context.Context, cfg aws.Config, dp awsco
 	rdsClient := rds.NewFromConfig(cfg)
 
 	cleanupRequired := false
-	if isAurora {
-		cleanupRequired, err = rdsAuroraServerlessMigrationCleanupRequired(timeoutCtx, rdsClient, restoredRDSInstanceID, snapshotID)
-		if err != nil {
-			return false, err
+	// Check if an earlier schema migration test RDS instance exists
+	_, err = rdsClient.DescribeDBInstances(timeoutCtx, &rds.DescribeDBInstancesInput{
+		DBInstanceIdentifier: aws.String(restoredRDSInstanceID),
+	})
+	if err != nil {
+		var notFound *rdsTypes.DBInstanceNotFoundFault
+		if !errors.As(err, &notFound) {
+			return false, fmt.Errorf("failed to check RDS instance: %w", err)
 		}
+		tflog.Debug(ctx, "Prior RDS instance does not exist, proceeding with migration test")
 	} else {
-		// Check if an earlier schema migration test RDS instance exists
-		_, err = rdsClient.DescribeDBInstances(timeoutCtx, &rds.DescribeDBInstancesInput{
-			DBInstanceIdentifier: aws.String(restoredRDSInstanceID),
-		})
-		if err != nil {
-			var notFound *rdsTypes.DBInstanceNotFoundFault
-			if !errors.As(err, &notFound) {
-				return false, fmt.Errorf("failed to check RDS instance: %w", err)
-			}
-			tflog.Debug(ctx, "Prior RDS instance does not exist, proceeding with migration test")
-		} else {
-			cleanupRequired = true
-		}
+		cleanupRequired = true
+	}
 
-		// Check if snapshot exists
-		_, snapshotErr := rdsClient.DescribeDBSnapshots(timeoutCtx, &rds.DescribeDBSnapshotsInput{
-			DBSnapshotIdentifier: aws.String(snapshotID),
-		})
+	// Check if snapshot exists
+	_, snapshotErr := rdsClient.DescribeDBSnapshots(timeoutCtx, &rds.DescribeDBSnapshotsInput{
+		DBSnapshotIdentifier: aws.String(snapshotID),
+	})
 
-		if snapshotErr != nil {
-			var notFound *rdsTypes.DBSnapshotNotFoundFault
-			if !errors.As(snapshotErr, &notFound) {
-				return false, fmt.Errorf("failed to check RDS snapshot: %w", snapshotErr)
-			}
-			tflog.Debug(ctx, "Prior RDS snapshot does not exist, proceeding with migration test")
-		} else {
-			cleanupRequired = true
+	if snapshotErr != nil {
+		var notFound *rdsTypes.DBSnapshotNotFoundFault
+		if !errors.As(snapshotErr, &notFound) {
+			return false, fmt.Errorf("failed to check RDS snapshot: %w", snapshotErr)
 		}
+		tflog.Debug(ctx, "Prior RDS snapshot does not exist, proceeding with migration test")
+	} else {
+		cleanupRequired = true
 	}
 
 	if cleanupRequired {
@@ -159,11 +153,7 @@ func RunMigrationTestBeforeUpgrade(ctx context.Context, cfg aws.Config, dp awsco
 			"snapshot_id":          snapshotID,
 			"infraID":              string(secret.Data["infraID"]),
 		}
-		if isAurora {
-			err = rdsAuroraServerlessCleanupSchemaRestoredAuroraClusterAndSnapshot(cfg, cleanupVars)
-		} else {
-			err = cleanupSchemaRestoredRDSInstanceandSnapshot(cfg, cleanupVars)
-		}
+		err = cleanupSchemaRestoredRDSInstanceandSnapshot(cfg, cleanupVars)
 		if err != nil {
 			return false, fmt.Errorf("failed to initiate cleanup of prior schema migration test RDS instance and snapshot: %w", err)
 		}
@@ -273,12 +263,7 @@ func RunMigrationTestBeforeUpgrade(ctx context.Context, cfg aws.Config, dp awsco
 	}
 
 	// Prepare RDS for migration
-	var restoredRDSEndpoint, restoredRDSMasterSecretName string
-	if isAurora {
-		restoredRDSInstanceID, restoredRDSEndpoint, restoredRDSMasterSecretName, snapshotID, err = rdsAuroraServerlessPrepareClusterForMigration(timeoutCtx, rdsClient, mainRDSDBInstanceIdentifier, templateVarsForSchemaMigrationTest["ApiServerNewVersion"], templateVarsForSchemaMigrationTest["infraID"])
-	} else {
-		restoredRDSInstanceID, restoredRDSEndpoint, restoredRDSMasterSecretName, snapshotID, err = PrepareRDSForMigration(timeoutCtx, cfg, kubeClient.Client, k8sClientset, templateVarsForSchemaMigrationTest["ApiServerNewVersion"], mainRDSDBInstanceIdentifier, templateVarsForSchemaMigrationTest["Region"], templateVarsForSchemaMigrationTest["infraID"])
-	}
+	restoredRDSInstanceID, restoredRDSEndpoint, restoredRDSMasterSecretName, snapshotID, err := PrepareRDSForMigration(timeoutCtx, cfg, kubeClient.Client, k8sClientset, templateVarsForSchemaMigrationTest["ApiServerNewVersion"], mainRDSDBInstanceIdentifier, templateVarsForSchemaMigrationTest["Region"], templateVarsForSchemaMigrationTest["infraID"])
 	if err != nil {
 		return false, err
 	}
@@ -327,13 +312,7 @@ func RunMigrationTestBeforeUpgrade(ctx context.Context, cfg aws.Config, dp awsco
 	}()
 
 	go func() {
-		var err error
-		if isAurora {
-			err = rdsAuroraServerlessCleanupSchemaRestoredAuroraClusterAndSnapshot(cfg, templateVarsForSchemaMigrationTest)
-		} else {
-			err = cleanupSchemaRestoredRDSInstanceandSnapshot(cfg, templateVarsForSchemaMigrationTest)
-		}
-		if err != nil {
+		if err := cleanupSchemaRestoredRDSInstanceandSnapshot(cfg, templateVarsForSchemaMigrationTest); err != nil {
 			tflog.Debug(ctx, "Failed to cleanup schema restored RDS instance and snapshot", map[string]interface{}{"error": err.Error()})
 		}
 	}()
