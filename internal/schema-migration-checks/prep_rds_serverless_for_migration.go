@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
 	"github.com/aws/aws-sdk-go-v2/service/rds/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -70,10 +71,64 @@ func rdsAuroraServerlessDescribeDBCluster(ctx context.Context, rdsClient *rds.Cl
 	return &out.DBClusters[0], nil
 }
 
+func rdsAuroraServerlessResolveClusterID(ctx context.Context, rdsClient *rds.Client, clusterID string) (string, error) {
+	_, err := rdsAuroraServerlessDescribeDBCluster(ctx, rdsClient, clusterID)
+	if err == nil {
+		return clusterID, nil
+	}
+
+	var notFound *types.DBClusterNotFoundFault
+	if !errors.As(err, &notFound) {
+		return "", fmt.Errorf("failed to describe Aurora cluster %s: %w", clusterID, err)
+	}
+
+	result, err := rdsClient.DescribeGlobalClusters(ctx, &rds.DescribeGlobalClustersInput{
+		GlobalClusterIdentifier: aws.String(clusterID),
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to describe Aurora global cluster %s: %w", clusterID, err)
+	}
+
+	for _, globalCluster := range result.GlobalClusters {
+		for _, member := range globalCluster.GlobalClusterMembers {
+			if !aws.ToBool(member.IsWriter) {
+				continue
+			}
+
+			clusterARN, err := arn.Parse(aws.ToString(member.DBClusterArn))
+			if err != nil {
+				return "", fmt.Errorf("failed to parse writer cluster ARN: %w", err)
+			}
+			if clusterARN.Region != rdsClient.Options().Region {
+				return "", fmt.Errorf("Aurora global writer is in region %s, expected %s", clusterARN.Region, rdsClient.Options().Region)
+			}
+
+			resourceType, writerClusterID, ok := strings.Cut(clusterARN.Resource, ":")
+			if !ok || resourceType != "cluster" || writerClusterID == "" {
+				return "", fmt.Errorf("invalid Aurora writer cluster ARN: %s", aws.ToString(member.DBClusterArn))
+			}
+			return writerClusterID, nil
+		}
+	}
+
+	return "", fmt.Errorf("writer cluster not found for Aurora global cluster %s", clusterID)
+}
+
 // rdsAuroraServerlessPrepareClusterForMigration mirrors PrepareRDSForMigration for an Aurora DB cluster:
 // it snapshots the main cluster, restores it into a test cluster with a single writer
 // instance, and enables an AWS-managed master password on the restored cluster.
 func rdsAuroraServerlessPrepareClusterForMigration(ctx context.Context, rdsClient *rds.Client, mainClusterIdentifier, apiServerVersion, infraID string) (restoredClusterID, restoredEndpoint, restoredMasterSecretName, snapshotID string, err error) {
+	resolvedClusterID, err := rdsAuroraServerlessResolveClusterID(ctx, rdsClient, mainClusterIdentifier)
+	if err != nil {
+		return "", "", "", "", err
+	}
+
+	tflog.Debug(ctx, "Resolved Aurora source cluster", map[string]interface{}{
+		"original_cluster_id": mainClusterIdentifier,
+		"resolved_cluster_id": resolvedClusterID,
+	})
+	mainClusterIdentifier = resolvedClusterID
+
 	snapshotID, err = rdsAuroraServerlessCreateClusterSnapshot(ctx, rdsClient, mainClusterIdentifier, apiServerVersion, infraID)
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("failed to create Aurora cluster snapshot: %v", err)
